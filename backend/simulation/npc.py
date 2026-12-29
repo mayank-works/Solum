@@ -1,131 +1,89 @@
-"""
-NPC — a single inhabitant of Solum.
+import math
+from dataclasses import asdict, dataclass, field
 
-Implements the data model from docs/DESIGN.md section 5, plus a simple
-rule-based decision loop (walk / eat / sleep / work / rest). This
-stands in for the future AI Agent Architecture (docs/DESIGN.md section 14):
-right now NPCs choose actions with fixed rules, but the interface —
-observe needs -> choose action -> world validates & executes -> state
-changes — is the same shape an AI-driven decision would plug into.
-"""
-
-from __future__ import annotations
-
-import itertools
-import random
-from dataclasses import dataclass, field
-
-from jobs import get_job
-
-_id_counter = itertools.count(1)
+from simulation.jobs import PLACES, get_job
 
 
 @dataclass
 class NPC:
+    id: int
     name: str
     occupation: str
     x: float
     y: float
-    age: int = field(default_factory=lambda: random.randint(18, 55))
-    id: int = field(default_factory=lambda: next(_id_counter))
-
-    health: float = 100.0
-    hunger: float = 20.0     # 0 = full, 100 = starving
+    age: int
+    hunger: float = 20.0    # 0 = full, 100 = starving
     energy: float = 100.0
+    health: float = 100.0
     money: float = 0.0
+    action: str = "idle"
+    skills: dict = field(default_factory=dict)
 
-    skills: dict[str, float] = field(default_factory=dict)
-    inventory: dict[str, float] = field(default_factory=dict)
-    relationships: dict[int, float] = field(default_factory=dict)
-    goals: list[str] = field(default_factory=list)
-    memory: list[str] = field(default_factory=list)
-
-    house: str | None = None
-    current_action: str = "idle"
-    target: tuple[float, float] | None = None
-
-    # -- decision making ---------------------------------------------------
-
-    def decide_action(self) -> str:
-        """Pick the next action based on current needs. Rule-based for now;
-        this is the seam where an AI-driven policy plugs in later."""
-        if self.hunger > 70:
+    def choose(self, world) -> str:
+        night = world.hour >= 22 or world.hour < 6
+        if self.action == "sleeping" and (night or self.energy < 90):
+            return "sleep"
+        if self.hunger > 55 and world.resources["food"] >= 1:
             return "eat"
-        if self.energy < 20:
+        if night or self.energy < 15:
             return "sleep"
-        if 22 <= (self._time_of_day or 12) or (self._time_of_day or 12) < 6:
-            return "sleep"
-        return "work"
+        return "work" if 7 <= world.hour < 18 else "rest"
 
-    # -- per-tick update -----------------------------------------------------
+    def walk(self, place: str) -> bool:
+        """Step toward a place; True once there."""
+        px, py = PLACES[place]
+        angle = self.id * 2.4
+        tx, ty = px + math.cos(angle) * 5, py + math.sin(angle) * 5
+        distance = math.hypot(tx - self.x, ty - self.y)
+        if distance <= 6:
+            self.x, self.y = tx, ty
+            return True
+        self.x += (tx - self.x) / distance * 6
+        self.y += (ty - self.y) / distance * 6
+        self.action = f"walking to {place}"
+        return False
 
     def step(self, world) -> None:
-        self._time_of_day = world.hour
-        action = self.decide_action()
-        self.current_action = action
-
-        if action == "eat":
-            self._eat(world)
-        elif action == "sleep":
-            self._sleep()
-        elif action == "work":
-            self._work(world)
-
-        # needs drift every tick regardless of action
-        self.hunger = min(100.0, self.hunger + 0.4)
-        self.energy = max(0.0, self.energy - 0.15)
-        if self.hunger >= 100:
-            self.health = max(0.0, self.health - 0.5)
-
-    def _eat(self, world) -> None:
-        if world.resources.get("food", 0) >= 1:
-            world.resources["food"] -= 1
-            self.hunger = max(0.0, self.hunger - 40)
-            self._move_randomly(radius=2)
-        else:
-            # nothing to eat — keep hunting for food instead of standing still
-            self._move_randomly(radius=8)
-
-    def _sleep(self) -> None:
-        self.energy = min(100.0, self.energy + 8)
-
-    def _work(self, world) -> None:
+        choice = self.choose(world)
         job = get_job(self.occupation)
-        if self.energy < job.energy_cost:
-            self._sleep()
-            return
+        if self.walk(job.workplace if choice == "work" else "village"):
+            if choice == "eat":
+                world.resources["food"] -= 1
+                self.hunger = max(0.0, self.hunger - 50)
+                self.action = "eating"
+            elif choice == "sleep":
+                rate = 3.5 if self.id <= world.houses * 2 else 2.5
+                self.energy = min(100.0, self.energy + rate)
+                self.action = "sleeping"
+            elif choice == "work":
+                self.work(world, job)
+            else:
+                self.action = "resting"
+        self.hunger = min(100.0, self.hunger + 0.6)
+        self.energy = max(0.0, self.energy - 0.1)
+        if self.hunger >= 90:
+            self.health -= 0.3
+        else:
+            self.health = min(100.0, self.health + 0.1)
 
-        self.energy -= job.energy_cost
-        self.skills[job.trains_skill] = self.skills.get(job.trains_skill, 0) + 0.05
-
-        if job.produces:
-            world.resources[job.produces] = (
-                world.resources.get(job.produces, 0) + job.output_per_tick
-            )
-            if job.produces == "money":
-                self.money += job.output_per_tick
-
-        self._move_randomly(radius=3)
-
-    def _move_randomly(self, radius: float) -> None:
-        self.x += random.uniform(-radius, radius)
-        self.y += random.uniform(-radius, radius)
-
-    # internal, set each step from world.hour
-    _time_of_day: int | None = field(default=None, repr=False, compare=False)
+    def work(self, world, job) -> None:
+        self.action = "working"
+        self.energy = max(0.0, self.energy - 0.8)
+        level = self.skills.get(job.skill, 0.0) + 0.02
+        self.skills[job.skill] = level
+        amount = job.output * (1 + level / 100)
+        if self.occupation == "Farmer":
+            amount *= world.farm_yield
+        if job.produces == "money":
+            self.money += amount
+        elif job.produces:
+            world.resources[job.produces] += amount
+        elif self.occupation == "Builder":
+            world.build(self)
 
     def to_dict(self) -> dict:
-        return {
-            "id": self.id,
-            "name": self.name,
-            "occupation": self.occupation,
-            "age": self.age,
-            "x": round(self.x, 1),
-            "y": round(self.y, 1),
-            "health": round(self.health, 1),
-            "hunger": round(self.hunger, 1),
-            "energy": round(self.energy, 1),
-            "money": round(self.money, 1),
-            "action": self.current_action,
-            "skills": {k: round(v, 1) for k, v in self.skills.items()},
-        }
+        data = asdict(self)
+        for key in ("x", "y", "health", "hunger", "energy", "money"):
+            data[key] = round(data[key], 1)
+        data["skills"] = {k: round(v, 1) for k, v in self.skills.items()}
+        return data

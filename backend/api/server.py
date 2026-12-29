@@ -1,151 +1,58 @@
-"""
-Solum backend API server.
-
-Wraps the simulation core (solum.simulation) in a long-running FastAPI
-process: a background task advances the world in real time (DESIGN.md
-§16 "the world should continue running even when nobody is viewing
-it"), and WebSocket clients receive the resulting event deltas
-(DESIGN.md §20) as they happen. REST endpoints provide a way to fetch
-the current state on demand (e.g. for an initial page load before the
-WebSocket connects).
-
-Run with:
-    uvicorn solum.api.server:app --reload --port 8000
-
-Configuration (env vars):
-    SOLUM_TICK_INTERVAL   seconds of real time per simulated hour (default 2.0)
-    SOLUM_SEED            random seed for reproducibility (default: unset/random)
-    SOLUM_CORS_ORIGINS    comma-separated allowed origins (default: localhost dev ports)
-"""
-
-from __future__ import annotations
-
+"""Run from backend/: uvicorn api.server:app --port 8000"""
 import asyncio
-import logging
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from solum.api.connection_manager import ConnectionManager
-from solum.api.schemas import npc_to_dict, world_event_to_dict, world_snapshot
-from solum.simulation.world import World
+from api.connection_manager import ConnectionManager
+from simulation.world import World
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("solum.api")
+SAVE = os.getenv("SOLUM_SAVE", "world.json")
+INTERVAL = float(os.getenv("SOLUM_TICK", "1.0"))
 
-TICK_INTERVAL_SECONDS = float(os.environ.get("SOLUM_TICK_INTERVAL", "2.0"))
-SEED = os.environ.get("SOLUM_SEED")
-CORS_ORIGINS = os.environ.get(
-    "SOLUM_CORS_ORIGINS",
-    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
-).split(",")
-
+world = World.load(SAVE) if os.path.exists(SAVE) else World(int(os.getenv("SOLUM_SEED", "1")))
 manager = ConnectionManager()
 
 
-class SimulationRunner:
-    """Owns the World instance and the background real-time tick loop."""
-
-    def __init__(self, seed: int | None = None) -> None:
-        self.world = World.new_founding_world(seed=seed)
-        self._task: asyncio.Task | None = None
-        self._running = False
-
-    async def _loop(self) -> None:
-        self._running = True
-        while self._running:
-            await asyncio.sleep(TICK_INTERVAL_SECONDS)
-            events = self.world.tick()
-            for event in events:
-                await manager.broadcast(world_event_to_dict(event))
-            if self.world.hour == 0:
-                await manager.broadcast(
-                    {"type": "day_summary", **self.world.summary()}
-                )
-
-    def start(self) -> None:
-        if self._task is None:
-            self._task = asyncio.create_task(self._loop())
-            logger.info(
-                "Simulation loop started (tick every %.1fs)", TICK_INTERVAL_SECONDS
-            )
-
-    async def stop(self) -> None:
-        self._running = False
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
-        logger.info("Simulation loop stopped")
-
-
-runner = SimulationRunner(seed=int(SEED) if SEED else None)
+async def run() -> None:
+    while True:
+        await asyncio.sleep(INTERVAL)
+        world.tick()
+        await manager.broadcast(world.to_dict())
+        if world.ticks % 20 == 0:
+            world.save(SAVE)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    runner.start()
+    task = asyncio.create_task(run())
     yield
-    await runner.stop()
+    task.cancel()
+    world.save(SAVE)
 
 
-app = FastAPI(title="Solum API", version="0.1.0", lifespan=lifespan)
-
+app = FastAPI(title="Solum", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# --- REST endpoints ---------------------------------------------------------
-
-@app.get("/api/health")
-async def health() -> dict:
-    return {"status": "ok", "connected_clients": manager.active_count}
-
-
-@app.get("/api/world")
+@app.get("/world")
 async def get_world() -> dict:
-    """Full world snapshot — day/hour, resources, and all NPCs."""
-    return world_snapshot(runner.world)
+    return world.to_dict()
 
 
-@app.get("/api/npcs")
-async def get_npcs() -> list[dict]:
-    return [npc_to_dict(npc) for npc in runner.world.npcs]
-
-
-@app.get("/api/npcs/{npc_id}")
-async def get_npc(npc_id: int) -> dict:
-    for npc in runner.world.npcs:
-        if npc.id == npc_id:
-            return npc_to_dict(npc)
-    return {"error": f"No NPC with id {npc_id}"}
-
-
-# --- WebSocket ---------------------------------------------------------------
-
-@app.websocket("/ws/world")
-async def world_ws(websocket: WebSocket) -> None:
-    """
-    On connect: send a full world_snapshot so the client can render
-    immediately. After that, only event deltas are pushed (npc_moved,
-    npc_worked, day_changed, etc.) per DESIGN.md §20.
-    """
+@app.websocket("/ws")
+async def stream(websocket: WebSocket) -> None:
     await manager.connect(websocket)
     try:
-        await websocket.send_json(world_snapshot(runner.world))
+        await websocket.send_json(world.to_dict())
         while True:
-            # This endpoint is currently push-only from the server; we
-            # still need to await something so we notice disconnects.
             await websocket.receive_text()
     except WebSocketDisconnect:
         pass
