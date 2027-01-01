@@ -12,6 +12,7 @@ FOUNDERS = """Nikos:Farmer Alex:Builder Leo:Fisher Theo:Farmer Dina:Lumberjack
 Anna:Farmer Milo:Craftsman Lena:Healer Gio:Farmer Kris:Merchant Mia:Farmer Eli:Fisher
 Nia:Builder Iris:Explorer Ema:Cook Tia:Farmer Niko:Craftsman Lia:Lumberjack
 Aris:Miner Zoe:Worker"""
+REGION_COSTS = {"highlands": {"wood": 60}, "harbor": {"wood": 80, "stone": 30}}
 
 
 class World:
@@ -23,6 +24,7 @@ class World:
         self.houses = 0
         self.progress = 0
         self.events: list[str] = []
+        self.unlocked = ["forest"]
         self.npcs = []
         for i, pair in enumerate(FOUNDERS.split(), 1):
             name, occupation = pair.split(":")
@@ -57,6 +59,19 @@ class World:
             self.houses += 1
             self.log(f"house #{self.houses} completed")
 
+    def unlock(self, region: str) -> bool:
+        """Spend the cost and open a region. False if that isn't possible."""
+        cost = REGION_COSTS.get(region)
+        if cost is None or region in self.unlocked:
+            return False
+        if any(self.resources[k] < v for k, v in cost.items()):
+            return False
+        for k, v in cost.items():
+            self.resources[k] -= v
+        self.unlocked.append(region)
+        self.log(f"the {region} opened")
+        return True
+
     def tick(self) -> None:
         self.ticks += 1
         if self.ticks % TICKS_PER_DAY == 0 and self.rng.random() < 0.3:
@@ -73,6 +88,7 @@ class World:
             "season": self.season, "weather": self.weather, "houses": self.houses,
             "resources": dict(self.resources), "population": len(self.npcs),
             "npcs": [n.to_dict() for n in self.npcs], "events": self.events[-20:],
+            "unlocked": list(self.unlocked), "region_costs": REGION_COSTS,
         }
 
     def save(self, path) -> None:

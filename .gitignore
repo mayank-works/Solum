@@ -1,0 +1,18 @@
+# runtime data
+backend/world.json
+backend/world.json.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# frontend
+node_modules/
+dist/
+*.tsbuildinfo
+
+# local settings
+.env
+.env.local

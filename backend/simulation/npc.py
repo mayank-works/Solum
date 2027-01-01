@@ -67,6 +67,9 @@ class NPC:
             self.health = min(100.0, self.health + 0.1)
 
     def work(self, world, job) -> None:
+        if self.occupation == "Miner" and "highlands" not in world.unlocked:
+            self.action = "waiting for the highlands"
+            return
         self.action = "working"
         self.energy = max(0.0, self.energy - 0.8)
         level = self.skills.get(job.skill, 0.0) + 0.02
@@ -74,6 +77,8 @@ class NPC:
         amount = job.output * (1 + level / 100)
         if self.occupation == "Farmer":
             amount *= world.farm_yield
+        if self.occupation == "Fisher" and "harbor" in world.unlocked:
+            amount *= 2
         if job.produces == "money":
             self.money += amount
         elif job.produces:

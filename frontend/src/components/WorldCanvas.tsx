@@ -11,15 +11,15 @@ type Camera = { x: number; y: number; zoom: number };
 type Region = {
   id: string;
   name: string;
-  cost: { wood: number; stone: number };
   bounds: [number, number, number, number];
 };
 
 const REGIONS: Region[] = [
-  { id: "forest", name: "North forest", cost: { wood: 0, stone: 0 }, bounds: [2, 2, 8, 7] },
-  { id: "highlands", name: "Eastern highlands", cost: { wood: 35, stone: 20 }, bounds: [13, 3, 19, 9] },
-  { id: "harbor", name: "Southern harbor", cost: { wood: 50, stone: 30 }, bounds: [13, 13, 19, 19] },
+  { id: "forest", name: "North forest", bounds: [2, 2, 8, 7] },
+  { id: "highlands", name: "Eastern highlands", bounds: [13, 3, 19, 9] },
+  { id: "harbor", name: "Southern harbor", bounds: [13, 13, 19, 19] },
 ];
+const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
 const JOB_COLORS: Record<string, string> = {
   Farmer: "#e8c56b",
@@ -330,19 +330,22 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
 
   const [selected, setSelected] = useState<number | null>(null);
   const [route, setRoute] = useState<Point[]>([]);
-  const [unlocked, setUnlocked] = useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("solum-unlocked-regions") ?? '["forest"]');
-    } catch {
-      return ["forest"];
-    }
-  });
+  const shown = useRef(new Map<number, Point>());
+  const unlocked = world?.unlocked ?? ["forest"];
 
   latestWorld.current = world;
 
+  // React's onWheel is passive, so attach the zoom handler by hand
   useEffect(() => {
-    localStorage.setItem("solum-unlocked-regions", JSON.stringify(unlocked));
-  }, [unlocked]);
+    const canvas = canvasRef.current!;
+    const zoom = (event: WheelEvent) => {
+      event.preventDefault();
+      camera.current.zoom = clamp(
+        camera.current.zoom * (event.deltaY < 0 ? 1.08 : 0.92), 0.65, 2.1);
+    };
+    canvas.addEventListener("wheel", zoom, { passive: false });
+    return () => canvas.removeEventListener("wheel", zoom);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -371,6 +374,7 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
       g.globalAlpha = 1;
 
       const cam = camera.current;
+      const unlocked = w.unlocked;
 
       // Isometric tile island.
       for (let y = 0; y < GRID; y++) {
@@ -496,9 +500,11 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
       );
 
       for (const npc of orderedVillagers) {
-        const gx = clamp(Math.round(npc.x / 5), 0, GRID - 1);
-        const gy = clamp(Math.round(npc.y / 5), 0, GRID - 1);
-        const p = project(gx, gy, cam);
+        const at = shown.current.get(npc.id) ?? { x: npc.x / 5, y: npc.y / 5 };
+        at.x += (npc.x / 5 - at.x) * 0.08;
+        at.y += (npc.y / 5 - at.y) * 0.08;
+        shown.current.set(npc.id, at);
+        const p = project(at.x, at.y, cam);
 
         drawVillager(
           g,
@@ -547,7 +553,7 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
 
     frame = requestAnimationFrame(render);
     return () => cancelAnimationFrame(frame);
-  }, [route, selected, unlocked]);
+  }, [route, selected]);
 
   function canvasPoint(event: React.MouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -588,11 +594,7 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
     const cam = camera.current;
 
     const npc = world.npcs.find((person) => {
-      const p = project(
-        clamp(Math.round(person.x / 5), 0, GRID - 1),
-        clamp(Math.round(person.y / 5), 0, GRID - 1),
-        cam,
-      );
+      const p = project(person.x / 5, person.y / 5, cam);
 
       return Math.hypot(point.x - p.x, point.y - (p.y - 5 * cam.zoom)) < 18 * cam.zoom;
     });
@@ -611,26 +613,12 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
     setSelected(null);
   }
 
-  function handleWheel(event: React.WheelEvent<HTMLCanvasElement>) {
-    event.preventDefault();
-    camera.current.zoom = clamp(
-      camera.current.zoom * (event.deltaY < 0 ? 1.08 : 0.92),
-      0.65,
-      2.1,
-    );
-  }
-
-  function unlock(region: Region) {
-    if (!world || unlocked.includes(region.id)) return;
-
-    if (
-      world.resources.wood < region.cost.wood ||
-      world.resources.stone < region.cost.stone
-    ) {
-      return;
+  async function unlock(region: Region) {
+    try {
+      await fetch(`${API_URL}/regions/${region.id}/unlock`, { method: "POST" });
+    } catch (error) {
+      console.error("Unlock failed:", error);
     }
-
-    setUnlocked((current) => [...current, region.id]);
   }
 
   const npc = world?.npcs.find((person) => person.id === selected);
@@ -645,7 +633,6 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onWheel={handleWheel}
           aria-label="Island map. Drag to pan, scroll to zoom, click a tile to preview a route."
         />
 
@@ -674,10 +661,9 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
 
           {REGIONS.map((region) => {
             const isUnlocked = unlocked.includes(region.id);
+            const cost = Object.entries(world?.region_costs[region.id] ?? {});
             const canAfford =
-              !!world &&
-              world.resources.wood >= region.cost.wood &&
-              world.resources.stone >= region.cost.stone;
+              !!world && cost.every(([key, amount]) => world.resources[key] >= amount);
 
             return (
               <div className="region-row" key={region.id}>
@@ -686,7 +672,7 @@ export default function WorldCanvas({ world }: { world: WorldState | null }) {
                   <small>
                     {isUnlocked
                       ? "Open"
-                      : `Unlock · ${region.cost.wood} wood · ${region.cost.stone} stone`}
+                      : cost.map(([key, amount]) => `${amount} ${key}`).join(" · ")}
                   </small>
                 </div>
 

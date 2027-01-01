@@ -19,6 +19,12 @@ class SimTest(unittest.TestCase):
             second = World.load(Path(folder) / "world.json")
             self.assertEqual(run(first, 500).to_dict(), run(second, 500).to_dict())
 
+    def test_unlock_spends_resources_once(self):
+        world = World(1)
+        self.assertTrue(world.unlock("highlands"))
+        self.assertEqual(world.resources["wood"], 140)
+        self.assertFalse(world.unlock("highlands"))
+
     def test_village_survives_a_year(self):
         world = run(World(1), 96 * 28)
         self.assertEqual(len(world.npcs), 20)

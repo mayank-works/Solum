@@ -24,4 +24,6 @@ export interface WorldState {
   population: number;
   npcs: WorldNpc[];
   events: string[];
+  unlocked: string[];
+  region_costs: Record<string, Record<string, number>>;
 }

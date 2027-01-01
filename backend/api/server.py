@@ -3,7 +3,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.connection_manager import ConnectionManager
@@ -45,6 +45,15 @@ app.add_middleware(
 @app.get("/world")
 async def get_world() -> dict:
     return world.to_dict()
+
+
+@app.post("/regions/{region}/unlock")
+async def unlock_region(region: str) -> dict:
+    if not world.unlock(region):
+        raise HTTPException(409, "Region can't be unlocked")
+    world.save(SAVE)
+    await manager.broadcast(world.to_dict())
+    return {"unlocked": world.unlocked}
 
 
 @app.websocket("/ws")
