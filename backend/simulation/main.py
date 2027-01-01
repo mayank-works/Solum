@@ -1,4 +1,3 @@
-"""Run without a server: python -m simulation.main --ticks 960"""
 import argparse
 
 from simulation.world import World
