@@ -1,122 +1,103 @@
 # SOLUM
 
-**One Island. Twenty Lives. Infinite Outcomes.**
+**One island. Twenty lives. Infinite outcomes.**
 
-Solum is a persistent, AI-driven civilization simulation. A small island begins from ground zero with 20 autonomous NPCs who work, eat, sleep, trade, build, form relationships, respond to weather and seasons, and collectively develop their village — running continuously on a server and observable in real time by anyone who opens the website.
+A persistent, deterministic village simulation. Twenty villagers work, eat, sleep and build on an island that runs on the server, while anyone watching in the browser can reshape the map in 3D.
 
-> "A persistent multi-agent simulation platform for studying emergent behavior in constrained environments."
+![The island seen from above](docs/screenshots/overview.png)
 
-📄 **Full design specification:** [`docs/DESIGN.md`](docs/DESIGN.md) — data models, world systems, economy, AI architecture, real-time protocol, Solum Labs (experiment branching + rebirth), tech stack, and roadmap.
+![Close-up of the village](docs/screenshots/closeup.png)
 
----
+## Features
 
-## Current Status
+- **Server-side simulation:** villagers follow their needs and jobs, through four seasons that change farm yields.
+- **Sandbox map:** a 20×20 tile map where you can reclaim land, clear tiles and add forest, farms, roads and houses.
+- **Layout matters:** farmers, fishers, lumberjacks and miners walk to matching tiles, two workers per tile. Roads speed them up.
+- **Regions:** spend resources to open the highlands (mining) and the harbor (double fish catch).
+- **Persistence:** the world is saved to disk and resumes after a restart.
+- **3D view:** Three.js with a day and night cycle, soft shadows, fog, water reflections, ambient occlusion and bloom, plus a Low quality toggle.
 
-🚧 Early simulation core. See [First Concrete Goal](docs/DESIGN.md#33-first-concrete-goal):
+## Getting started
 
-> "When I open Solum, I see an island containing a village, a farm, and 20 NPCs. The NPCs move around continuously according to their basic needs."
+Requires Python 3.10+ and Node.js 18+.
 
-No AI, economy, authentication, or advanced architecture yet — this stage is purely about making the world *live*.
-
-## Project Structure
-
-```
-Solum/
-├── backend/
-│   ├── README.md
-│   ├── requirements.txt
-│   ├── docs/
-│   │   └── DESIGN.md          # full specification
-│   └── solum/
-│       ├── __init__.py
-│       ├── simulation/         # pure Python simulation core, no web deps
-│       │   ├── __init__.py
-│       │   ├── npc.py          # NPC data model + behavior
-│       │   ├── jobs.py         # occupation definitions
-│       │   ├── world.py        # world state, tick loop, resources
-│       │   └── main.py         # CLI entry point (standalone runs)
-│       └── api/                # FastAPI layer wrapping the simulation
-│           ├── __init__.py
-│           ├── server.py       # app, background tick loop, REST + WebSocket routes
-│           ├── connection_manager.py  # WebSocket broadcast manager
-│           └── schemas.py      # dataclass -> JSON serialization
-└── frontend/                   # (sibling folder, not covered here)
-```
-
-## Getting Started
-
-Requires Python 3.10+.
+Backend:
 
 ```bash
 cd backend
 pip install -r requirements.txt
+uvicorn api.server:app --port 8000
 ```
 
-### Run the simulation as a standalone script (no server)
+Frontend, in a second terminal:
 
 ```bash
-python -m solum.simulation.main --ticks 50
+cd frontend
+npm install
+npm run dev
 ```
 
-This starts the world with the 20 founding NPCs, ticks time forward, and prints world/NPC events to the console.
+Open http://localhost:5173.
 
-### Run the live API server
+**Controls:** drag to move, scroll to zoom and tilt, right-drag to rotate. Pick a tool and click a tile to build, or use *inspect* and click a villager.
 
-```bash
-uvicorn solum.api.server:app --reload --port 8000
-```
-
-This runs the same simulation core inside a FastAPI process: the world ticks forward continuously in real time in the background, and clients connect over REST or WebSocket to observe it — matching DESIGN.md §16 ("the world should continue running even when nobody is viewing it").
-
-| Endpoint | Description |
-|----------|-------------|
-| `GET /api/health` | server status + connected client count |
-| `GET /api/world` | full world snapshot (day/hour, resources, all NPCs) |
-| `GET /api/npcs` | list of all NPCs |
-| `GET /api/npcs/{id}` | single NPC detail |
-| `WS /ws/world` | live event stream — sends a full snapshot on connect, then event deltas (`npc_moved`, `npc_worked`, `day_changed`, etc.) as they happen |
-
-Interactive API docs are available at `http://localhost:8000/docs` once the server is running.
-
-Config via environment variables:
+## Configuration
 
 | Variable | Default | Purpose |
-|----------|---------|---------|
-| `SOLUM_TICK_INTERVAL` | `2.0` | seconds of real time per simulated hour |
-| `SOLUM_SEED` | unset (random) | seed for reproducible runs |
-| `SOLUM_CORS_ORIGINS` | localhost:3000, localhost:5173 | allowed frontend origins |
+|---|---|---|
+| `SOLUM_TICK` | `1.0` | real seconds per 15 simulated minutes |
+| `SOLUM_SEED` | `1` | seed for a new world |
+| `SOLUM_SAVE` | `world.json` | save file |
+| `VITE_WS_URL` | `ws://localhost:8000/ws` | frontend WebSocket address |
+| `VITE_API_URL` | `http://localhost:8000` | frontend API address |
 
-### Run for a fixed number of ticks (CLI only)
+To start a new world, stop the server and delete the save file.
+
+## API
+
+| Endpoint | Description |
+|---|---|
+| `GET /world` | current world snapshot |
+| `WS /ws` | full snapshot on connect and on every change |
+| `POST /build/{x}/{y}/{kind}` | edit one tile (`land`, `clear`, `forest`, `farm`, `road`, `house`) |
+| `POST /regions/{region}/unlock` | open `highlands` or `harbor` |
+
+## Tests
 
 ```bash
-python -m solum.simulation.main --ticks 50
+cd backend
+python -m unittest
 ```
 
-### Quieter output (state summary only, not per-event logs)
+To run the simulation without a server: `python -m simulation.main --ticks 960`.
 
-```bash
-python -m solum.simulation.main --ticks 200 --quiet
+## Project structure
+
 ```
+backend/
+  api/          FastAPI server and WebSocket manager
+  simulation/   world, villagers, jobs and terrain (no web code)
+  tests/
+frontend/
+  src/          React app
+  three/        3D scene and generated textures
+docs/
+  DESIGN.md     long-term design (includes features not built yet)
+  screenshots/
+```
+
+## Known limitations
+
+- Villagers walk in straight lines and don't avoid water or obstacles.
+- Food accumulates, so there is little scarcity yet.
+- There is no authentication: anyone who can reach the server can edit the world. Run it locally.
 
 ## Roadmap
 
-Backend/simulation comes first. Once the simulation core produces meaningful state changes, the plan is: FastAPI backend → PostgreSQL → WebSockets → visual frontend (Next.js + Canvas/PixiJS).
+1. Pathfinding on the tile map
+2. Scarcity: food spoilage and job switching
+3. Event history, replay and branching experiments
 
-See the full [Development Milestones](docs/DESIGN.md#28-development-milestones) and [Time Estimate](docs/DESIGN.md#29-time-and-difficulty-estimate) in the design doc.
+## License
 
-## Tech Stack (Planned)
-
-| Layer | Technology |
-|-------|-----------|
-| Frontend | Next.js + React + TypeScript, Tailwind CSS |
-| Visualization | Canvas → PixiJS/Three.js |
-| Backend | Python + FastAPI |
-| Database | PostgreSQL (+ Redis later) |
-| Realtime | WebSockets |
-| AI | LLM-driven agent decisions |
-
-Details in [`docs/DESIGN.md` § 26](docs/DESIGN.md#26-proposed-technology-stack).
-
----
-
-*Solum — one island, twenty lives, infinite outcomes.*
+[MIT](LICENSE)
