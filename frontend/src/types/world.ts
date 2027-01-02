@@ -25,5 +25,7 @@ export interface WorldState {
   npcs: WorldNpc[];
   events: string[];
   unlocked: string[];
+  tiles: string[];
+  build_costs: Record<string, Record<string, number>>;
   region_costs: Record<string, Record<string, number>>;
 }

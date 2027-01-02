@@ -1,7 +1,7 @@
 import math
 from dataclasses import asdict, dataclass, field
 
-from simulation.jobs import PLACES, get_job
+from simulation.jobs import get_job
 
 
 @dataclass
@@ -29,24 +29,30 @@ class NPC:
             return "sleep"
         return "work" if 7 <= world.hour < 18 else "rest"
 
-    def walk(self, place: str) -> bool:
-        """Step toward a place; True once there."""
-        px, py = PLACES[place]
+    def walk(self, world, target) -> bool:
+        """Step toward a point; True once there. Roads are faster."""
         angle = self.id * 2.4
-        tx, ty = px + math.cos(angle) * 5, py + math.sin(angle) * 5
+        tx, ty = target[0] + math.cos(angle) * 2, target[1] + math.sin(angle) * 2
         distance = math.hypot(tx - self.x, ty - self.y)
-        if distance <= 6:
+        tile = world.tiles[min(19, int(self.y // 5))][min(19, int(self.x // 5))]
+        speed = 10 if tile == "=" else 6
+        if distance <= speed:
             self.x, self.y = tx, ty
             return True
-        self.x += (tx - self.x) / distance * 6
-        self.y += (ty - self.y) / distance * 6
-        self.action = f"walking to {place}"
+        self.x += (tx - self.x) / distance * speed
+        self.y += (ty - self.y) / distance * speed
+        self.action = "walking"
         return False
 
     def step(self, world) -> None:
         choice = self.choose(world)
         job = get_job(self.occupation)
-        if self.walk(job.workplace if choice == "work" else "village"):
+        target = (50, 52)
+        if choice == "work":
+            target = world.workplace(self, job.tile)
+            if target is None:
+                choice, target = "idle", (50, 52)
+        if self.walk(world, target):
             if choice == "eat":
                 world.resources["food"] -= 1
                 self.hunger = max(0.0, self.hunger - 50)
@@ -58,7 +64,7 @@ class NPC:
             elif choice == "work":
                 self.work(world, job)
             else:
-                self.action = "resting"
+                self.action = "no free workplace" if choice == "idle" else "resting"
         self.hunger = min(100.0, self.hunger + 0.6)
         self.energy = max(0.0, self.energy - 0.1)
         if self.hunger >= 90:
@@ -67,9 +73,6 @@ class NPC:
             self.health = min(100.0, self.health + 0.1)
 
     def work(self, world, job) -> None:
-        if self.occupation == "Miner" and "highlands" not in world.unlocked:
-            self.action = "waiting for the highlands"
-            return
         self.action = "working"
         self.energy = max(0.0, self.energy - 0.8)
         level = self.skills.get(job.skill, 0.0) + 0.02

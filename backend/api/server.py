@@ -56,6 +56,14 @@ async def unlock_region(region: str) -> dict:
     return {"unlocked": world.unlocked}
 
 
+@app.post("/build/{x}/{y}/{kind}")
+async def build(x: int, y: int, kind: str) -> dict:
+    if not world.place(x, y, kind):
+        raise HTTPException(409, "Can't build that here")
+    await manager.broadcast(world.to_dict())
+    return {"ok": True}
+
+
 @app.websocket("/ws")
 async def stream(websocket: WebSocket) -> None:
     await manager.connect(websocket)

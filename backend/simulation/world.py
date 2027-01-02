@@ -3,6 +3,7 @@ import os
 import random
 from dataclasses import asdict
 
+from simulation import terrain
 from simulation.npc import NPC
 
 TICKS_PER_DAY = 96      # 15 simulated minutes each
@@ -21,7 +22,7 @@ class World:
         self.ticks = 24     # day 0, 06:00
         self.weather = "clear"
         self.resources = {"food": 100.0, "wood": 200.0, "stone": 100.0, "tools": 0.0}
-        self.houses = 0
+        self.tiles = terrain.generate(seed)
         self.progress = 0
         self.events: list[str] = []
         self.unlocked = ["forest"]
@@ -38,6 +39,43 @@ class World:
     minute = property(lambda self: self.ticks % 4 * 15)
     season = property(lambda self: SEASONS[self.day // 7 % 4])
     farm_yield = property(lambda self: FARM_YIELD[self.season])
+    houses = property(lambda self: sum(row.count(terrain.HOUSE) for row in self.tiles))
+
+    def set_tile(self, x: int, y: int, tile: str) -> None:
+        row = self.tiles[y]
+        self.tiles[y] = row[:x] + tile + row[x + 1:]
+
+    def find(self, tile: str) -> list[tuple[int, int]]:
+        """Open tiles of one kind, nearest to the village first."""
+        found = [(x, y) for y, row in enumerate(self.tiles) for x, t in enumerate(row)
+                 if t == tile and terrain.is_open(x, y, self.unlocked)]
+        return sorted(found, key=lambda p: (abs(p[0] - 10) + abs(p[1] - 10), p))
+
+    def workplace(self, npc: NPC, tile: str | None):
+        """Where this villager works, or None if every spot is taken."""
+        if tile is None:
+            return (50, 52)
+        peers = [n.id for n in self.npcs if n.occupation == npc.occupation]
+        spots = self.find(tile)
+        slot = peers.index(npc.id)
+        if slot >= len(spots) * 2:     # two workers per tile
+            return None
+        x, y = spots[slot % len(spots)]
+        return (x * 5 + 2.5, y * 5 + 2.5)
+
+    def place(self, x: int, y: int, kind: str) -> bool:
+        """Sandbox edit: pay the cost and change one tile."""
+        if kind not in terrain.BUILDS or not (0 <= x < terrain.SIZE and 0 <= y < terrain.SIZE):
+            return False
+        tile, cost, allowed = terrain.BUILDS[kind]
+        if self.tiles[y][x] not in allowed or not terrain.is_open(x, y, self.unlocked):
+            return False
+        if any(self.resources[k] < v for k, v in cost.items()):
+            return False
+        for k, v in cost.items():
+            self.resources[k] -= v
+        self.set_tile(x, y, tile)
+        return True
 
     def log(self, text: str) -> None:
         self.events = (self.events + [f"Day {self.day}: {text}"])[-30:]
@@ -56,7 +94,9 @@ class World:
         self.progress += 1
         if self.progress >= 60:
             self.progress = 0
-            self.houses += 1
+            spots = self.find(terrain.GRASS)
+            if spots:
+                self.set_tile(*spots[0], terrain.HOUSE)
             self.log(f"house #{self.houses} completed")
 
     def unlock(self, region: str) -> bool:
@@ -89,6 +129,8 @@ class World:
             "resources": dict(self.resources), "population": len(self.npcs),
             "npcs": [n.to_dict() for n in self.npcs], "events": self.events[-20:],
             "unlocked": list(self.unlocked), "region_costs": REGION_COSTS,
+            "tiles": list(self.tiles),
+            "build_costs": {k: v[1] for k, v in terrain.BUILDS.items()},
         }
 
     def save(self, path) -> None:
